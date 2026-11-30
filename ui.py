@@ -386,8 +386,15 @@ def show_result(keyword="ALL"):
             print("    %-4s %10s 元" % (name, amount))
     line()
 
-    # 预算对比：预算按月设置，只有查的是本月才比较
+    # 预算对比：预算是整月总额度，查单个分类时不做比较
+    # （否则查「餐饮 424 元」会显示"预算正常，还剩 1315 元"，误导用户）
     budget = read_budget()
+    if keyword != "ALL":
+        if budget:
+            print(yellow("  （预算是整月总额度，本次只看 %s 一类，不做预算比较）" % keyword))
+            print(yellow("    直接回车可查看本月总账与超支情况"))
+        line()
+        return
     if not in_current_month():
         if budget:
             print(yellow("  （预算是按月设置的，本次查询区间跨月，不做预算比较）"))
