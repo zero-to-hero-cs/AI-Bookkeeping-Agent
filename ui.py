@@ -51,6 +51,8 @@ COLORS = ["#FF9999", "#66B2FF", "#99FF99", "#FFCC99", "#C2C2F0"]
 # 判断一句话是不是在查账，用来给用户补全说法
 QUERY_HINTS = ("多少", "一共", "总共", "合计", "统计", "汇总", "查")
 
+LABEL_TOTAL = "总计"
+
 MISSING_CALC_HINT = (
     "没有找到 calc.exe（查账汇总需要它）。三种解决办法：\n"
     "      · 装了 MinGW/gcc：gcc calc.c -o calc.exe -Wall -O2\n"
@@ -130,14 +132,83 @@ def run_python_script(script_path, cwd, extra_args=None):
         return False, "", "启动失败：%s" % exc
 
 
-def run_calc():
-    """运行 calc.exe 算账，返回 (是否成功, 输出或错误信息)"""
-    if not CALC_EXE.exists():
-        return False, MISSING_CALC_HINT
+def calc_in_python():
+    """
+    兜底计算：当 calc.exe 缺失或被系统策略拦截时，用 Python 完成同样的统计，
+    写入同样格式的 result.txt。界面读取方式完全不变。
+
+    规则与 calc.c 保持一致：
+      · 只统计 query.txt 指定日期区间内、且命中分类的数据
+      · 跳过注释行、空行、非法行、金额不大于 0 的行
+      · 输出「总计:x.xx, 分类:x.xx, ...」，超预算追加 [WARNING]
+    """
     try:
-        RESULT_TXT.unlink()          # 先删旧的，calc.exe 没产出时不会误读上一次结果
+        lines = QUERY_TXT.read_text(encoding="utf-8-sig", errors="replace").splitlines() \
+            if QUERY_TXT.exists() else []
+    except OSError:
+        lines = []
+    keyword = lines[0].strip() if len(lines) > 0 else "ALL"
+    start = lines[1].strip() if len(lines) > 1 else ""
+    end = lines[2].strip() if len(lines) > 2 else ""
+
+    try:
+        budget_text = BUDGET_TXT.read_text(encoding="utf-8-sig", errors="replace").strip() \
+            if BUDGET_TXT.exists() else ""
+        budget = float(budget_text)
+    except (OSError, ValueError):
+        budget = 0.0
+
+    total = 0.0
+    sums = {}                      # 保持首次出现的顺序，和 C 的输出一致
+    if DATA_TXT.exists():
+        try:
+            content = DATA_TXT.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            content = ""
+        for raw in content.splitlines():
+            raw = raw.strip()
+            if not raw or raw.startswith("#"):
+                continue
+            parts = [p.strip() for p in raw.split(",")]
+            if len(parts) >= 3:
+                day, category, amount_text = parts[0], parts[1], parts[2]
+            elif len(parts) == 2:
+                day, category, amount_text = "", parts[0], parts[1]
+            else:
+                continue
+            if start and day and (day < start or day > end):
+                continue
+            if keyword != "ALL" and category != keyword:
+                continue
+            try:
+                amount = float(amount_text)
+            except ValueError:
+                continue
+            if not math.isfinite(amount) or amount <= 0:
+                continue
+            total += amount
+            sums[category] = sums.get(category, 0.0) + amount
+
+    out = ["%s:%.2f" % (LABEL_TOTAL, round(total, 2))]
+    for name, amount in sums.items():
+        out.append("%s:%.2f" % (name, round(amount, 2)))
+    if budget > 0 and total > budget:
+        out.append("[WARNING]")
+    RESULT_TXT.write_text(", ".join(out) + "\n", encoding="utf-8", newline="\n")
+    return "总计 %.2f（Python 兜底计算）" % round(total, 2)
+
+
+def run_calc():
+    """运行 calc.exe 算账；不可用时自动降级为 Python 计算"""
+    try:
+        RESULT_TXT.unlink()          # 先删旧的，避免误读上一次结果
     except OSError:
         pass
+
+    if not CALC_EXE.exists():
+        detail = calc_in_python()
+        return True, "未找到 calc.exe，已用 Python 兜底：" + detail
+
     try:
         proc = subprocess.run(
             [str(CALC_EXE)],              # 用完整路径，避免调起系统的计算器
@@ -148,12 +219,15 @@ def run_calc():
         out = proc.stdout.decode("utf-8", "replace")
         err = proc.stderr.decode("utf-8", "replace")
         if proc.returncode != 0:
-            return False, "calc.exe 返回码 %d：%s" % (proc.returncode, (err or out).strip()[:300])
+            detail = calc_in_python()
+            return True, "calc.exe 异常（返回码 %d），已用 Python 兜底：%s" % (proc.returncode, detail)
         return True, (out + err).strip()
     except subprocess.TimeoutExpired:
-        return False, "calc.exe 超过 30 秒没有返回"
+        detail = calc_in_python()
+        return True, "calc.exe 超时，已用 Python 兜底：" + detail
     except OSError as exc:
-        return False, "calc.exe 启动失败：%s" % exc
+        detail = calc_in_python()
+        return True, "calc.exe 启动失败（%s），已用 Python 兜底：%s" % (exc, detail)
 
 
 # ----------------------------------------------------------------------
@@ -500,6 +574,15 @@ def collect_totals():
         return {}, ""
 
     month_prefix = date.today().strftime("%Y-%m")
+
+    # 优先用 SQLite 查询本月汇总（有索引，快）；数据库不可用时退回文本扫描
+    try:
+        import store
+        total, rows = store.totals(month_prefix + "-01", date.today().isoformat())
+        if rows:
+            return {name: amount for name, amount in rows}, "本月"
+    except Exception:                       # noqa: BLE001
+        pass
     dated = [item for item in all_expenses if item[0]]
     this_month = [item for item in dated if item[0].startswith(month_prefix)]
 
