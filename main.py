@@ -119,7 +119,7 @@ def append_record(day, category, amount):
     双写：
       · data/data.txt  —— CSV 快照，供 C 模块按行读取（跨语言文本协议）
       · data/ledger.db —— SQLite 数据库，带索引，供报表与 SQL 查询
-    数据库写入失败不影响记账，只提示一句。
+    数据库写入失败不影响记账。
     """
     with open(DATA_TXT, "a", encoding="utf-8", newline="\n") as f:
         f.write("%s,%s,%.2f\n" % (day, category, amount))
@@ -215,8 +215,19 @@ def _parse_date_text(raw):
         except ValueError:
             return None
 
-    # 5号 / 5日（本月）
-    m = re.search(r"(\d{1,2})[日号]", text)
+    # 上个月25号 / 上上个月3号 / 下个月1号 —— 必须放在"裸 25 号"前面
+    m = re.search(r"(上上个月|上个月|上月|下个月|下月|这个月|本月)\s*(\d{1,2})\s*[日号]", text)
+    if m:
+        shift = {"上上个月": -2, "上个月": -1, "上月": -1,
+                 "下个月": 1, "下月": 1}.get(m.group(1), 0)
+        ny, nm = _shift_month(today.year, today.month, shift)
+        try:
+            return date(ny, nm, int(m.group(2)))
+        except ValueError:
+            return None
+
+    # 5号 / 5日（本月）—— 但要排除"2号线""3号口""5号电池"这类量词
+    m = re.search(r"(\d{1,2})[日号](?![线口楼层车床机院班房梯台])", text)
     if m:
         try:
             return date(today.year, today.month, int(m.group(1)))
@@ -228,20 +239,55 @@ def _parse_date_text(raw):
         return today - timedelta(days=3)
     if "前天" in text:
         return today - timedelta(days=2)
-    if "昨天" in text:
+    if "昨天" in text or re.search(r"昨儿|昨个|昨晚|昨晚上|昨夜", text):
         return today - timedelta(days=1)
-    if "今天" in text:
+    if "今天" in text or "今儿" in text:
         return today
 
-    # 上周三 / 这周五 / 下周一
-    m = re.search(r"(上周|这周|本周|下周)([一二三四五六日天])", text)
+    # "两天前""三天以后""一周前""半个月前""一个月前"——数量 + 时间单位 + 前/后
+    # 之前只认"前天/昨天"这些固定词，说"N天前"会静默落到"今天"，日期就错了
+    m = re.search(r"([0-9]+|[一二两三四五六七八九十]+|半)\s*个?\s*"
+                  r"(天|日|周|星期|礼拜|月|年)\s*(?:以)?(前|后)", text)
+    if m:
+        raw, unit, direction = m.group(1), m.group(2), m.group(3)
+        sign = -1 if direction == "前" else 1
+        n = 0.5 if raw == "半" else cn_to_number(raw)
+        if n:
+            if unit in ("天", "日"):
+                return today + timedelta(days=int(n) * sign)
+            if unit in ("周", "星期", "礼拜"):
+                return today + timedelta(days=int(n * 7) * sign)
+            if n == 0.5:
+                days = 15 if unit == "月" else 182
+                return today + timedelta(days=days * sign)
+            months = int(n) * (12 if unit == "年" else 1)
+            ny, nm = _shift_month(today.year, today.month, months * sign)
+            return date(ny, nm, min(today.day, _month_range(ny, nm)[1].day))
+
+    # 月初 / 月底 / 上个月底
+    if "月底" in text or "月末" in text:
+        shift = -1 if ("上个月" in text or "上月" in text) else 0
+        ny, nm = _shift_month(today.year, today.month, shift)
+        return _month_range(ny, nm)[1]
+    if "月初" in text or "月头" in text:
+        return date(today.year, today.month, 1)
+
+    # 上周三 / 这周五 / 下周一 / 上上周日 / 星期天 / 礼拜一
+    m = re.search(r"(上上|上|这|本|下)(?:周|星期|礼拜)([一二三四五六日天])", text)
     if m:
         monday = today - timedelta(days=today.weekday())
-        if m.group(1) == "上周":
+        if m.group(1) == "上":
             monday -= timedelta(days=7)
-        elif m.group(1) == "下周":
+        elif m.group(1) == "上上":
+            monday -= timedelta(days=14)
+        elif m.group(1) == "下":
             monday += timedelta(days=7)
         return monday + timedelta(days=WEEKDAY_INDEX[m.group(2)])
+    # 光说"星期天/礼拜一"：取最近的一个（含今天）
+    m = re.search(r"(?:星期|礼拜)([一二三四五六日天])", text)
+    if m:
+        delta = (today.weekday() - WEEKDAY_INDEX[m.group(1)]) % 7
+        return today - timedelta(days=delta)
 
     return None
 
@@ -371,30 +417,52 @@ CN_YUAN_RE = re.compile(r"([%s]+)\s*(?:元|块钱|块)" % CN_CHARS)
 YUAN_JIAO_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:元|块)\s*([%s\d])(?![%s])" % (CN_CHARS, CN_CHARS))
 JIAO_RE = re.compile(r"([%s]+|\d+(?:\.\d+)?)\s*(?:毛|角)" % CN_CHARS)
 
-CATEGORY_RULES = [
-    ("交通", ["交通", "打车", "滴滴", "出租车", "地铁", "公交", "高铁", "火车",
-              "机票", "加油", "停车", "油费", "单车", "路费"]),
-    ("餐饮", ["餐饮", "吃饭", "早饭", "午饭", "晚饭", "夜宵", "外卖", "咖啡",
-              "奶茶", "聚餐", "食堂", "火锅", "烧烤", "买菜", "水果", "零食",
-              "中午", "早餐", "吃", "苹果", "香蕉", "橘子", "葡萄", "西瓜"]),
-    ("娱乐", ["娱乐", "电影", "游戏", "演唱会", "门票", "旅游", "唱歌", "KTV",
-              "健身", "剧本杀", "展览", "游泳", "打球", "爬山", "健身房"]),
-    ("购物", ["购物", "买", "淘宝", "京东", "拼多多", "衣服", "鞋", "数码",
-              "耳机", "手机", "电脑", "超市", "日用品"]),
-    ("其他", ["其他", "话费", "水电", "电费", "水费", "燃气", "宽带", "房租",
-              "物业", "医疗", "快递", "药"]),
+# 万/千/百 的倍数，处理 "1.2万""1万2""3千5""1万2千" 这类写法
+CN_MULT = {"万": 10000, "千": 1000, "百": 100}
+MIXED_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([万千百])(?:\s*(\d+(?:\.\d+)?)\s*([万千百])?)?")
+# "5块半""十块半"
+HALF_RE = re.compile(r"(?:(\d+(?:\.\d+)?)|([%s]+))\s*(?:元|块|钱)\s*半" % CN_CHARS)
+# "30元零5毛"
+ZERO_JIAO_RE = re.compile(r"(?:元|块)\s*零\s*([%s\d])\s*(?:毛|角)" % CN_CHARS)
+
+# 具体名词优先（"药""包子""手机"），"买""吃"这类泛动词放到第二档，
+# 否则"买药"会被"买"抢成购物、"买了个苹果手机"会被"苹果"抢成餐饮。
+STRONG_RULES = [
+    ("交通", ["交通", "打车", "打的", "打车费", "叫车", "网约车", "滴滴", "出租车",
+              "地铁", "公交", "高铁", "火车", "机票", "加油", "停车", "油费",
+              "单车", "共享单车", "路费"]),
+    ("购物", ["购物", "网购", "电商", "淘宝", "京东", "拼多多", "超市", "衣服", "鞋",
+              "数码", "耳机", "手机", "电脑", "日用品"]),
+    ("娱乐", ["娱乐", "电影", "游戏", "演唱会", "门票", "旅游", "唱歌", "唱k", "k歌",
+              "KTV", "健身", "健身房", "剧本杀", "展览", "游泳", "打球", "爬山"]),
+    ("餐饮", ["餐饮", "吃饭", "早饭", "午饭", "晚饭", "早餐", "午餐", "夜宵", "外卖",
+              "咖啡", "星巴克", "瑞幸", "奶茶", "聚餐", "食堂", "火锅", "烧烤",
+              "麻辣烫", "包子", "买菜", "水果", "零食", "苹果", "香蕉", "橘子",
+              "葡萄", "西瓜", "中午"]),
+    ("其他", ["其他", "话费", "水电", "电费", "水费", "燃气", "宽带", "房租", "物业",
+              "医疗", "看病", "挂号", "门诊", "体检", "快递", "药", "烟酒", "理发",
+              "剪头发"]),
 ]
+# 泛动词兜底：只有在没命中任何具体名词时才用
+WEAK_RULES = [("购物", ["买"]), ("餐饮", ["吃"])]
+
+CATEGORY_RULES = STRONG_RULES + WEAK_RULES      # 兼容旧代码/工具的引用
 
 QUERY_WORDS = ["多少", "花了多少", "一共", "总共", "合计", "统计", "汇总",
                "查", "账单", "支出", "花销"]
-INCOME_WORDS = ["工资", "到账", "收入", "退款", "报销", "退款到", "收到", "进账"]
+INCOME_WORDS = ["工资", "到账", "收入", "退款", "报销", "退款到", "进账", "收到退款"]
 REFUSE_WORDS = ["借钱", "贷款", "借我", "算命", "写代码", "帮我写", "天气",
                 "新闻", "讲个笑话", "聊天", "你是谁", "股票", "基金"]
 
 
 def guess_category(text):
-    """按关键词猜分类"""
-    for cat, words in CATEGORY_RULES:
+    """按关键词猜分类：先查具体名词，再查"买/吃"这类泛动词"""
+    text = str(text or "").lower()
+    for cat, words in STRONG_RULES:
+        for w in words:
+            if w.lower() in text:
+                return cat
+    for cat, words in WEAK_RULES:
         for w in words:
             if w in text:
                 return cat
@@ -456,12 +524,42 @@ def guess_amount(text, loose=False):
     避免"买了五个苹果"里的"五"被当成金额。
     """
     text = str(text or "")
-    # 负数（退款/报销）本项目不支持，直接当认不出
-    if re.search(r"-\s*\d", text):
+    # 千分位："1,200" / "12,000.50"（全角逗号也算）
+    text = re.sub(r"(?<=\d)[,，](?=\d{3}(?!\d))", "", text)
+    # 负数（退款/报销）本项目不支持，直接当认不出；但日期里的连字符不算负号
+    probe = re.sub(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}", " ", text)
+    if re.search(r"(?<![\d年月日])-\s*\d", probe):
         return None
     # "1e999" 这类科学计数法直接拒绝，不然会被截出 999
     if SCI_RE.search(text):
         return None
+    # 0) "5块半"、"十块半" —— 半
+    m = HALF_RE.search(text)
+    if m:
+        base = cn_to_number(m.group(1)) if m.group(1) else cn_to_number(m.group(2))
+        if base is not None:
+            return normalize_amount(base + 0.5)
+
+    # 0.5) "30元零5毛"
+    m = ZERO_JIAO_RE.search(text)
+    if m:
+        head = AMOUNT_UNIT_RE.search(text[:m.start() + 1])
+        jiao = cn_to_number(m.group(1))
+        if head is not None and jiao is not None:
+            return normalize_amount(float(head.group(1)) + jiao / 10)
+
+    # 0.6) "1.2万" / "1万2" / "3千5" / "1万2千" —— 阿拉伯数字 + 万/千/百
+    m = MIXED_RE.search(text)
+    if m:
+        value = float(m.group(1)) * CN_MULT[m.group(2)]
+        tail, tail_unit = m.group(3), m.group(4)
+        if tail:
+            if tail_unit:
+                value += float(tail) * CN_MULT[tail_unit]
+            else:
+                value += float(tail) * CN_MULT[m.group(2)] / 10
+        return normalize_amount(value)
+
     # 1) "10块5"、"一块五" —— 角
     m = YUAN_JIAO_RE.search(text)
     if m:
@@ -530,6 +628,13 @@ def parse_multi(text):
     """
     parts = split_clauses(text)
     if len(parts) < 2:
+        # 没有标点时，试试空格分隔（"打车32 午饭28"），要求每段都自带金额+类别
+        words = [p for p in re.split(r"\s+", str(text or "").strip()) if p]
+        if len(words) >= 2 and all(
+                guess_amount_money(w) is not None and guess_category(w) is not None
+                for w in words):
+            parts = words
+    if len(parts) < 2:
         return None
 
     records = []
@@ -582,9 +687,16 @@ CANCEL_WORDS = ["算了", "取消", "不用了", "不记了", "别记了", "不�
 
 
 def is_cancel(text):
-    """是否是在取消这一轮记账（允许带语气词，如"算了，不记了"）"""
+    """
+    只有"整句就是一个取消语"才算取消。
+    以前用 `len(plain) <= 10 and w in plain`，会把"取消会员费30"这种正常账单吞掉。
+    """
     plain = re.sub(r"[\s，,。.!！~、]+", "", str(text or ""))
-    return len(plain) <= 10 and any(w in plain for w in CANCEL_WORDS)
+    if plain in CANCEL_WORDS:
+        return True
+    # "算了不记了""取消吧"这种语气词叠加
+    return len(plain) <= 8 and plain.startswith(("算了", "取消", "不记了")) \
+        and not re.search(r"\d", plain)
 
 
 def is_income(text):
@@ -658,8 +770,10 @@ def local_parse(text, pending=None):
         return {"action": "refuse",
                 "message": "我现在只记支出，收入/退款暂时不记。可以记成「其他」类别。"}
 
-    # 2.6 查账句里没有货币单位的数字，是日期/天数，不是金额
-    if is_query(text) and not MONEY_UNIT_RE.search(text):
+    # 2.6 查账句里的"裸数字"：只有紧挨着时间单位（7天/30天/11月/去年）才算时间。
+    #     否则"今天一共打车32""总共吃饭150"会被当成查账，钱就丢了。
+    if (is_query(text) and not MONEY_UNIT_RE.search(text)
+            and re.search(r"\d+\s*(天|日|周|月|年)", text)):
         amount = None
 
     # 3. 查账（没有金额、有查询词）
