@@ -586,6 +586,10 @@ def looks_like_answer(text):
     plain = re.sub(r"[\s，,。.!！~、]+", "", str(text or ""))
     if not plain or len(plain) > 8:
         return False
+    # 在问"花了多少"这类查账句，绝不能当作对追问的回答，
+    # 否则会把上一轮的金额记到这句话上，凭空多一笔假账
+    if is_query(text) or is_refuse(text) or is_income(text):
+        return False
     if re.fullmatch(r"[\d.]+", plain):
         return True
     if plain in CATEGORIES:
