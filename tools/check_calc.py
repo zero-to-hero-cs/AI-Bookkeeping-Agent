@@ -43,10 +43,11 @@ def expected(rows, keyword, start, end):
         # 没有日期的老数据（两列格式）不参与过滤，与 calc.c 的规则一致
         if day and not (start <= day <= end):
             continue
-        per_category[category] = per_category.get(category, 0.0) + amount
+        # 分类小计与总计一样，只统计命中的分类（ALL 就是全部）
         if keyword == "ALL" or category == keyword:
             total += amount
             count += 1
+            per_category[category] = per_category.get(category, 0.0) + amount
     return round(total, 2), count, {k: round(v, 2) for k, v in per_category.items()}
 
 

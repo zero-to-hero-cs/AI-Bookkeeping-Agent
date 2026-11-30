@@ -182,11 +182,12 @@ int main(void)
                 continue;
             }
 
-            index = find_or_add(names, &cat_count, category);
-            if (index >= 0) {
-                sums[index] += amount;
-                /* 总计只算命中的分类；ALL 表示全都要 */
-                if (strcmp(keyword, "ALL") == 0 || strcmp(category, keyword) == 0) {
+            /* 总计和分类小计都只算命中的分类；ALL 表示全都要。
+               过滤必须放在累加之前，否则查单个分类时会把别的类别也算进小计里 */
+            if (strcmp(keyword, "ALL") == 0 || strcmp(category, keyword) == 0) {
+                index = find_or_add(names, &cat_count, category);
+                if (index >= 0) {
+                    sums[index] += amount;
                     filtered_total += amount;
                 }
             }
