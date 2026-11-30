@@ -38,7 +38,7 @@
 | 计算 | C（MSVC `cl` 或 `gcc` 编译）| 账目汇总、分类统计、超支判定 |
 | 界面 | Python 终端菜单 | 交互、展示、饼图 |
 | 可视化 | `matplotlib` | 消费分类饼图（可选依赖）|
-| 存储 | UTF-8 文本 + 固定字段（CSV 风格）| 账本与模块间协议 |
+| 存储 | **SQLite**（`data/ledger.db`）+ CSV 文本快照 | 账本持久化与模块间协议 |
 | 部署 | Docker | 一键构建，构建时自动编译 C 模块 |
 
 ### 2.2 三层架构
@@ -76,6 +76,7 @@
 | `data/budget.txt` | `ui.py` | `calc.exe` | 一个数字，如 `1500` |
 | `data/result.txt` | `calc.exe` | `ui.py` | `总计:1811.64, 交通:162.92, …, [WARNING]` |
 | `data/pending.json` | `main.py` | `main.py` | 追问时暂存缺失字段，10 分钟过期 |
+| `data/ledger.db` | `main.py` / `store.py` | `store.py` / `tools/report.py` | **SQLite 数据库**，表 `records(date, category, amount)`，带日期与分类索引 |
 
 所有文件统一 **UTF-8** 编码（读取时兼容 BOM），一行一条记录。
 
@@ -84,7 +85,9 @@
 - **不让模型算日期**：模型只输出"上个月"这类时间词，日期由 Python 换算，避免模型算错日期。
 - **`temperature = 0`**：这是结构化抽取任务，必须保证同一句话稳定输出同一结果。
 - **断网自动降级**：无 Key、超时、返回非法 JSON 时退回本地关键词规则，保证演示不中断。
-- **不用 SQLite**：C 读数据库需链接 sqlite3 库，会显著增加构建复杂度。账本采用 CSV 风格的固定三字段存储，已支持按时间区间和分类聚合查询。详见 `docs/项目文档.md`。
+- **SQLite + CSV 双写**：账本同时写入 `data/ledger.db`（SQLite，带索引，供报表和 SQL 查询）
+  和 `data/data.txt`（CSV 快照，供 C 模块按行读取）。C 直接连数据库需要链接 sqlite3 库、
+  构建复杂度大幅上升，所以让数据库做持久化与查询、文本做跨语言接口。详见 `docs/项目文档.md`。
 
 ---
 
@@ -93,6 +96,7 @@
 ```text
 AI-Bookkeeping-Agent/
 ├── main.py                    # 大模型 API、意图识别与多轮追问
+├── store.py                   # SQLite 持久化层（与 data.txt 双写）
 ├── ui.py                      # 终端菜单、预算设置、调用下层、饼图
 ├── calc.c                     # C 语言账目计算、分类统计与超支判定
 ├── run.bat                    # 一键启动界面（自动找 Python、设 UTF-8）
@@ -111,7 +115,8 @@ AI-Bookkeeping-Agent/
 ├── tools/
 │   ├── check_calc.py          # C 模块对答案自检（6 个场景）
 │   ├── test_llm.py            # 大模型链路自检（14 项断言，不联网）
-│   └── gen_demo_data.py       # 按当天日期生成演示账本（灌数据脚本调用）
+│   ├── gen_demo_data.py       # 按当天日期生成演示账本（灌数据脚本调用）
+│   └── report.py              # 纯 SQL 报表：月度对比 + 分类占比
 └── data/                      # 运行时数据（不提交 Git）
     ├── .gitkeep               # 占位，保证目录存在
     ├── input.txt              # 用户输入中转
@@ -142,7 +147,8 @@ AI-Bookkeeping-Agent/
 | 9 | **越界拦截**：借钱、闲聊、收入类 | 选 1 输入 `借我500块` → "抱歉，我只负责记账" |
 | 10 | **断网降级**：无 Key 或断网仍可用 | 不配 Key 直接跑，记本地规则模式 |
 | 11 | **自检脚本** | `python tools\check_calc.py`、`python tools\test_llm.py` |
-| 12 | **Docker 一键跑通** | `docker build -t jizhang .` + `docker run` |
+| 12 | **SQL 报表**（SQLite） | `python tools\report.py` → 近 6 个月对比条、本月分类占比、最近 10 条 |
+| 13 | **Docker 一键跑通** | `docker build -t jizhang .` + `docker run` |
 
 ### 演示流程（30 秒看完所有功能）
 
@@ -411,7 +417,7 @@ Key 无效或已过期。双击 `设置APIKey.bat` 重填；注意 Key 只含英
 | `Dockerfile` 容器化 | ✅ 完成 |
 | `docs/项目文档.md` 设计文档 | ✅ 完成 |
 | 小票 / 截图 OCR 录入 | ⬜ 未做（需要视觉 API，成本与稳定性考量）|
-| SQLite 结构化存储 | ⬜ 未做（跨语言协议取舍，用 CSV 替代）|
+| SQLite 结构化存储（`store.py` + `tools/report.py`）| ✅ 完成，与 CSV 双写 |
 | 在线 Demo | ⬜ 未做 |
 
 未完成项的原因与替代方案详见 `docs/项目文档.md` 第三节。
