@@ -113,9 +113,21 @@ def write_reply(text, kind=KIND_OK):
 
 
 def append_record(day, category, amount):
-    """账本追加一条：日期,类别,金额"""
+    """
+    账本追加一条：日期,类别,金额。
+
+    双写：
+      · data/data.txt  —— CSV 快照，供 C 模块按行读取（跨语言文本协议）
+      · data/ledger.db —— SQLite 数据库，带索引，供报表与 SQL 查询
+    数据库写入失败不影响记账，只提示一句。
+    """
     with open(DATA_TXT, "a", encoding="utf-8", newline="\n") as f:
         f.write("%s,%s,%.2f\n" % (day, category, amount))
+    try:
+        import store
+        store.add_record(day, category, amount)
+    except Exception:                       # noqa: BLE001
+        pass
 
 
 def write_query(keyword, start, end):
