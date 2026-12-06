@@ -64,6 +64,23 @@ def gen(start, end, count):
     return rows
 
 
+def ensure_coverage(rows, start, end):
+    """
+    保证某个月里 5 个分类都至少有一条记录。
+    随机生成可能漏掉权重低的分类（比如「其他」），
+    饼图就会少一个扇形，演示时看着像功能不全。
+    """
+    limit = min(end, date.today())          # 不能补到未来，否则本月统计看不到
+    present = {c for d, c, _a in rows if start <= d <= limit}
+    span = max((limit - start).days, 1)
+    for cat in CATS:
+        if cat in present:
+            continue
+        low, high = RANGES[cat]
+        day = start + timedelta(days=random.randint(0, span))
+        rows.append((day, cat, round(random.uniform(low, high), 2)))
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -79,6 +96,10 @@ def main():
     rows.append((today, "娱乐", 168.00))
     rows.append((today, "餐饮", 0.01))
     rows.append((month_end(today, 1), "餐饮", 0.01))
+
+    # 每月补齐缺失的分类，保证饼图有 5 个扇形
+    for offset in (2, 1, 0):
+        ensure_coverage(rows, month_start(today, offset), month_end(today, offset))
 
     rows.sort(key=lambda item: (item[0], item[1]))
 
@@ -113,6 +134,20 @@ def main():
         start = month_start(today, offset)
         count = sum(1 for d, _c, _a in rows if (d.year, d.month) == (start.year, start.month))
         print("    %s %d-%02d   %d 条" % (label, start.year, start.month, count))
+
+    # 同步重建 SQLite 数据库。
+    # 账本采用"文本 + 数据库"双写：正常记账由 append_record() 同时写两处，
+    # 但本脚本是直接覆写 data.txt，不会经过 append_record，
+    # 所以必须在这里显式重建数据库，否则饼图与报表会读到旧数据。
+    try:
+        sys.path.insert(0, str(BASE_DIR))
+        import store
+        synced = store.import_from_txt(force=True)
+        print()
+        print("  已同步 %d 条记录到 data/ledger.db（饼图与报表从这里取数）" % synced)
+    except Exception as exc:                 # noqa: BLE001
+        print()
+        print("  [警告] 同步数据库失败（不影响记账）：%s" % exc)
     return 0
 
 
